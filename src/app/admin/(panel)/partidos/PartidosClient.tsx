@@ -26,7 +26,7 @@ interface RetoOmitido {
   motivo: string;
 }
 
-type ModalType = 'resultado' | 'corregir' | 'resolver' | 'programar' | 'cancelar' | null;
+type ModalType = 'resultado' | 'corregir' | 'resolver' | 'corregir-resolver' | 'programar' | 'cancelar' | null;
 
 export default function PartidosClient({ jornadas, categorias }: Props) {
   const [jornadaId, setJornadaId] = useState<number | null>(() => {
@@ -142,7 +142,7 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
     } else {
       setSets([{ a: 0, b: 0 }, { a: 0, b: 0 }, { a: 0, b: 0 }]);
     }
-    setGanadoraId('');
+    setGanadoraId(type === 'corregir-resolver' ? (p.ganadora_id ?? '') : '');
     setNota('');
     setFechaJuego(p.fecha_juego ? new Date(p.fecha_juego).toISOString().slice(0, 16) : '');
     setCancha(p.cancha?.toString() ?? '');
@@ -204,6 +204,14 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
       return;
     }
     submitAction(`/api/admin/partidos/${selectedPartido.id}/resolver`, 'POST', { ganadoraId, nota: nota.trim() });
+  };
+
+  const handleCorregirResolver = () => {
+    if (!selectedPartido || !ganadoraId) {
+      setError('Selecciona la ganadora correcta');
+      return;
+    }
+    submitAction(`/api/admin/partidos/${selectedPartido.id}/resolver`, 'PUT', { ganadoraId });
   };
 
   const handleProgramar = () => {
@@ -415,6 +423,13 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
                                 title="Reemplaza el marcador capturado por error, mientras esta jornada siga abierta. Disponible solo hasta que se cierre la jornada."
                               />
                             )}
+                            {p.estado === 'resuelto_club' && jornadaSeleccionada?.estado === 'programada' && (
+                              <Btn
+                                label="Corregir resolución"
+                                onClick={() => openModal('corregir-resolver', p)}
+                                title="Cambia la ganadora de un partido resuelto por error con el botón 'Resolver', mientras esta jornada siga abierta. Disponible solo hasta que se cierre la jornada."
+                              />
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -566,6 +581,25 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
                   <textarea className="form-input" rows={3} maxLength={500} value={nota} onChange={(e) => setNota(e.target.value)} />
                 </div>
                 <ModalActions onConfirm={handleResolver} onCancel={closeModal} loading={submitting} />
+              </>
+            )}
+
+            {modal === 'corregir-resolver' && (
+              <>
+                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginBottom: 12 }}>
+                  Este partido se resolvió a mano y quedó con la ganadora equivocada. Elige la pareja correcta y
+                  guarda — se reemplaza de inmediato. Esto solo funciona mientras la jornada siga abierta; en
+                  cuanto se cierre, ya no se podrá corregir desde aquí.
+                </p>
+                <div className="form-group">
+                  <label className="form-label">Ganadora correcta</label>
+                  <select className="form-input" value={ganadoraId} onChange={(e) => setGanadoraId(e.target.value)}>
+                    <option value="">Seleccionar</option>
+                    <option value={selectedPartido.retadora_id}>{selectedPartido.retadora_nombres}</option>
+                    <option value={selectedPartido.retada_id}>{selectedPartido.retada_nombres}</option>
+                  </select>
+                </div>
+                <ModalActions onConfirm={handleCorregirResolver} onCancel={closeModal} loading={submitting} confirmLabel="Guardar corrección" />
               </>
             )}
 

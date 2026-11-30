@@ -1220,6 +1220,54 @@ export async function resolverPorClub(
   });
 }
 
+/**
+ * Corrige la ganadora de un partido que fue resuelto por el club (botón "Resolver"), cuando se
+ * marcó la pareja equivocada por error. Solo mientras la jornada siga abierta ("programada") —
+ * igual que corregirResultado, una vez cerrada la jornada ya movió posiciones en el ranking y no
+ * se puede corregir aquí (ver cerrarJornada). Conserva la nota original de la resolución.
+ */
+export async function corregirResolucion(
+  partidoId: string,
+  ganadoraId: string,
+  actor: Actor,
+): Promise<void> {
+  validarUuid(partidoId, 'partido');
+  validarUuid(ganadoraId, 'ganadora');
+
+  await withAdminTx(actor, async (tx) => {
+    const r = await tx.query<{
+      id: string; estado: string; retadora_id: string; retada_id: string;
+      ganadora_id: string | null; jornada_estado: string;
+    }>(
+      `SELECT p.id, p.estado, p.retadora_id, p.retada_id, p.ganadora_id, j.estado AS jornada_estado
+       FROM partidos p JOIN jornadas j ON j.id = p.jornada_id
+       WHERE p.id = $1 FOR UPDATE`,
+      [partidoId],
+    );
+    const partido = r.rows[0];
+    if (!partido) throw notFound('Partido no encontrado');
+    if (partido.estado !== 'resuelto_club') {
+      throw conflict(`Solo se puede corregir aquí un partido resuelto por el club (actual: "${partido.estado}")`);
+    }
+    if (partido.jornada_estado !== 'programada') {
+      throw conflict('La jornada de este partido ya se cerró; el resultado ya no se puede corregir directamente.');
+    }
+    if (ganadoraId !== partido.retadora_id && ganadoraId !== partido.retada_id) {
+      throw badRequest('La ganadora debe ser una de las dos parejas del partido');
+    }
+
+    await tx.query(`UPDATE partidos SET ganadora_id = $2 WHERE id = $1`, [partidoId, ganadoraId]);
+
+    await tx.audit({
+      accion: 'corregir_resolucion',
+      entidad: 'partido',
+      entidadId: partidoId,
+      antes: { ganadoraId: partido.ganadora_id },
+      despues: { ganadoraId },
+    });
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Cierre de jornada
 // ---------------------------------------------------------------------------

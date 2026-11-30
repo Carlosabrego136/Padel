@@ -159,6 +159,12 @@ export const resolverSchema = z.object({
   nota: z.string().transform(limpiarTexto).pipe(z.string().min(10, 'Explica la resolución (mínimo 10 caracteres)').max(500)),
 });
 
+// Corrige la ganadora de un partido ya resuelto por el club (botón "Resolver"), cuando se marcó
+// la pareja equivocada por error. No lleva nota: la nota original de la resolución se conserva.
+export const corregirResolucionSchema = z.object({
+  ganadoraId: uuidSchema,
+});
+
 // ---------------------------------------------------------------------------
 // Configuración editable desde el panel
 // ---------------------------------------------------------------------------
