@@ -26,7 +26,7 @@ interface RetoOmitido {
   motivo: string;
 }
 
-type ModalType = 'resultado' | 'corregir' | 'resolver' | 'corregir-resolver' | 'programar' | 'cancelar' | null;
+type ModalType = 'resultado' | 'corregir' | 'resolver' | 'corregir-resolver' | 'deshacer-resolver' | 'programar' | 'cancelar' | null;
 
 export default function PartidosClient({ jornadas, categorias }: Props) {
   const [jornadaId, setJornadaId] = useState<number | null>(() => {
@@ -212,6 +212,11 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
       return;
     }
     submitAction(`/api/admin/partidos/${selectedPartido.id}/resolver`, 'PUT', { ganadoraId });
+  };
+
+  const handleDeshacerResolver = () => {
+    if (!selectedPartido) return;
+    submitAction(`/api/admin/partidos/${selectedPartido.id}/resolver`, 'DELETE', {});
   };
 
   const handleProgramar = () => {
@@ -430,6 +435,13 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
                                 title="Cambia la ganadora de un partido resuelto por error con el botón 'Resolver', mientras esta jornada siga abierta. Disponible solo hasta que se cierre la jornada."
                               />
                             )}
+                            {p.estado === 'resuelto_club' && jornadaSeleccionada?.estado === 'programada' && (
+                              <Btn
+                                label="Deshacer resolución"
+                                onClick={() => openModal('deshacer-resolver', p)}
+                                title="Regresa el partido a pendiente (programado), por si en realidad sí se va a jugar. Disponible solo hasta que se cierre la jornada."
+                              />
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -600,6 +612,18 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
                   </select>
                 </div>
                 <ModalActions onConfirm={handleCorregirResolver} onCancel={closeModal} loading={submitting} confirmLabel="Guardar corrección" />
+              </>
+            )}
+
+            {modal === 'deshacer-resolver' && (
+              <>
+                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginBottom: 12 }}>
+                  Esto regresa el partido a "programado", como si no se hubiera resuelto — se borra la
+                  ganadora y la nota del default. Úsalo cuando el partido en realidad sí se va a jugar:
+                  después se captura normal con el botón "Resultado". Solo funciona mientras la jornada
+                  siga abierta.
+                </p>
+                <ModalActions onConfirm={handleDeshacerResolver} onCancel={closeModal} loading={submitting} confirmLabel="Deshacer y dejar pendiente" />
               </>
             )}
 

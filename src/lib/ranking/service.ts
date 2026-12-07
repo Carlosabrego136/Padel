@@ -1268,6 +1268,48 @@ export async function corregirResolucion(
   });
 }
 
+/**
+ * Deshace un partido resuelto por el club (botón "Resolver") y lo regresa a "programado" —
+ * para cuando en realidad sí se va a jugar y no debía quedar como default. Borra la ganadora,
+ * la nota y la fecha de juego de la resolución. Después se captura normal con el botón
+ * "Resultado". Solo mientras la jornada siga abierta ("programada").
+ */
+export async function deshacerResolucion(partidoId: string, actor: Actor): Promise<void> {
+  validarUuid(partidoId, 'partido');
+
+  await withAdminTx(actor, async (tx) => {
+    const r = await tx.query<{
+      id: string; estado: string; ganadora_id: string | null; nota: string | null; jornada_estado: string;
+    }>(
+      `SELECT p.id, p.estado, p.ganadora_id, p.nota, j.estado AS jornada_estado
+       FROM partidos p JOIN jornadas j ON j.id = p.jornada_id
+       WHERE p.id = $1 FOR UPDATE`,
+      [partidoId],
+    );
+    const partido = r.rows[0];
+    if (!partido) throw notFound('Partido no encontrado');
+    if (partido.estado !== 'resuelto_club') {
+      throw conflict(`Solo se puede deshacer un partido resuelto por el club (actual: "${partido.estado}")`);
+    }
+    if (partido.jornada_estado !== 'programada') {
+      throw conflict('La jornada de este partido ya se cerró; ya no se puede deshacer desde aquí.');
+    }
+
+    await tx.query(
+      `UPDATE partidos SET estado = 'programado', ganadora_id = NULL, nota = NULL, jugado_en = NULL WHERE id = $1`,
+      [partidoId],
+    );
+
+    await tx.audit({
+      accion: 'deshacer_resolucion',
+      entidad: 'partido',
+      entidadId: partidoId,
+      antes: { estado: 'resuelto_club', ganadoraId: partido.ganadora_id, nota: partido.nota },
+      despues: { estado: 'programado' },
+    });
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Cierre de jornada
 // ---------------------------------------------------------------------------
