@@ -1311,6 +1311,173 @@ export async function deshacerResolucion(partidoId: string, actor: Actor): Promi
 }
 
 // ---------------------------------------------------------------------------
+// Corrección de un partido que quedó "no_jugado" por error, con la jornada ya cerrada
+// ---------------------------------------------------------------------------
+
+export interface CambioPosicionCorreccion {
+  parejaId: string;
+  posAntes: number;
+  posDespues: number;
+  motivo: string;
+}
+
+/**
+ * Captura el resultado real de un partido de RETO que quedó marcado "no_jugado" al cerrarse la
+ * jornada por error (por ejemplo, el cron la cerró mientras el partido todavía se estaba jugando).
+ * Como la jornada ya movió posiciones asumiendo que ese partido no se jugó (penalizando a ambas
+ * parejas por "inactividad"), no basta con capturar el marcador: hay que recalcular TODA la
+ * categoría de esa jornada con el resultado correcto incluido.
+ *
+ * Se reconstruye el orden que tenía la categoría ANTES de cerrar esa jornada a partir de la propia
+ * tabla `movimientos` que el cierre ya generó (su `pos_antes` no cambia entre correcciones), se
+ * reúnen todos los retos ya resueltos de esa categoría/jornada (incluyendo el que se acaba de
+ * capturar) y se vuelve a correr el mismo motor (`aplicarSemana`) que usa el cierre normal.
+ *
+ * Deliberadamente NO soporta categorías donde hubo un ascenso esa semana (requiere revisión
+ * manual), ni partidos de tipo "ascenso": en esos casos se rechaza con un mensaje claro.
+ *
+ * Si varios partidos de la MISMA categoría quedaron "no_jugado", se debe llamar una vez por cada
+ * uno; cada llamada vuelve a leer todos los resultados ya capturados de esa categoría/jornada, así
+ * que el resultado final queda correcto en cuanto se haya corregido el último de ellos.
+ */
+export async function corregirResultadoJornadaCerrada(
+  partidoId: string,
+  sets: { a: number; b: number }[],
+  actor: Actor,
+): Promise<{ cambios: CambioPosicionCorreccion[] }> {
+  validarUuid(partidoId, 'partido');
+  const resultado = evaluarMarcador(sets);
+  if (!resultado.ok) throw badRequest(resultado.error);
+
+  return withAdminTx(actor, async (tx) => {
+    const pr = await tx.query<{
+      id: string; jornada_id: number; tipo: string; estado: string;
+      retadora_id: string; retada_id: string; categoria_retadora_id: number; categoria_retada_id: number;
+    }>(
+      `SELECT id, jornada_id, tipo, estado, retadora_id, retada_id, categoria_retadora_id, categoria_retada_id
+       FROM partidos WHERE id = $1 FOR UPDATE`,
+      [partidoId],
+    );
+    const partido = pr.rows[0];
+    if (!partido) throw notFound('Partido no encontrado');
+    if (partido.tipo !== 'reto') {
+      throw conflict('Esta corrección solo aplica a partidos de reto dentro de una misma categoría; un ascenso requiere revisión manual.');
+    }
+    if (partido.estado !== 'no_jugado') {
+      throw conflict(`Este partido no está en estado "no_jugado" (actual: "${partido.estado}"); esta herramienta es solo para partidos que quedaron sin jugar al cerrarse la jornada por error.`);
+    }
+    if (partido.categoria_retadora_id !== partido.categoria_retada_id) {
+      throw conflict('Partido de reto con categorías distintas: revisión manual requerida.');
+    }
+    const categoriaId = partido.categoria_retadora_id;
+    const jornadaId = partido.jornada_id;
+
+    const jr = await tx.query<{ estado: string }>('SELECT estado FROM jornadas WHERE id = $1 FOR UPDATE', [jornadaId]);
+    if (!jr.rows[0]) throw notFound('Jornada no encontrada');
+    if (jr.rows[0].estado !== 'cerrada') {
+      throw conflict('Esta jornada no está cerrada; usa el botón "Resultado" normal para capturar este partido.');
+    }
+
+    // Si hubo un ascenso que tocó esta categoría esa semana, el recálculo automático no lo
+    // contempla: se rechaza para que se revise a mano en vez de arriesgar un cálculo incorrecto.
+    const ascensoR = await tx.query(
+      `SELECT 1 FROM partidos WHERE jornada_id = $1 AND tipo = 'ascenso'
+       AND (categoria_retadora_id = $2 OR categoria_retada_id = $2) AND estado <> 'cancelado' LIMIT 1`,
+      [jornadaId, categoriaId],
+    );
+    if (ascensoR.rows[0]) {
+      throw conflict('Esta categoría tuvo un ascenso esa semana; esta corrección automática no lo soporta, se necesita revisión manual.');
+    }
+
+    // 1. Captura el resultado real del partido.
+    const ganadoraId = resultado.ganadora === 'a' ? partido.retadora_id : partido.retada_id;
+    await tx.query(
+      `UPDATE partidos SET estado = 'jugado', sets = $2::jsonb, ganadora_id = $3, jugado_en = now() WHERE id = $1`,
+      [partidoId, JSON.stringify(sets), ganadoraId],
+    );
+
+    // 2. Reconstruye el orden que tenía la categoría ANTES de cerrar esta jornada.
+    const movR = await tx.query<{ pareja_id: string; pos_antes: number }>(
+      `SELECT pareja_id, pos_antes FROM movimientos
+       WHERE jornada_id = $1 AND categoria_antes = $2 ORDER BY pos_antes`,
+      [jornadaId, categoriaId],
+    );
+    if (movR.rows.length === 0) {
+      throw conflict('No se encontró el historial de posiciones de esta categoría para esa jornada; no se puede recalcular con seguridad.');
+    }
+    const orden = movR.rows.map((r) => r.pareja_id);
+    const posAntesPorPareja = new Map(movR.rows.map((r) => [r.pareja_id, r.pos_antes]));
+
+    // 3. Todos los retos de esa categoría/jornada ya resueltos (incluye el que se acaba de capturar).
+    const retosR = await tx.query<{ retadora_id: string; retada_id: string; ganadora_id: string }>(
+      `SELECT retadora_id, retada_id, ganadora_id FROM partidos
+       WHERE jornada_id = $1 AND tipo = 'reto' AND categoria_retadora_id = $2
+       AND estado IN ('jugado','resuelto_club')`,
+      [jornadaId, categoriaId],
+    );
+    const retos: RetoResuelto[] = retosR.rows.map((r) => ({
+      retadoraId: r.retadora_id, retadaId: r.retada_id, ganadoraId: r.ganadora_id,
+    }));
+
+    // 4. Quiénes jugaron, y quiénes nunca tuvieron partido asignado esa semana (exentos de inactividad).
+    const todosR = await tx.query<{ retadora_id: string; retada_id: string; estado: string }>(
+      `SELECT retadora_id, retada_id, estado FROM partidos
+       WHERE jornada_id = $1 AND categoria_retadora_id = $2 AND tipo = 'reto'`,
+      [jornadaId, categoriaId],
+    );
+    const jugaron = new Set<string>();
+    const asignados = new Set<string>();
+    for (const row of todosR.rows) {
+      asignados.add(row.retadora_id);
+      asignados.add(row.retada_id);
+      if (row.estado === 'jugado' || row.estado === 'resuelto_club') {
+        jugaron.add(row.retadora_id);
+        jugaron.add(row.retada_id);
+      }
+    }
+    const exentosInactividad = new Set(orden.filter((id) => !asignados.has(id)));
+
+    const cfg = await configVals(tx, ['eximir_primer_lugar']);
+    const eximirPrimerLugar = cfg.get('eximir_primer_lugar') === 'true';
+
+    // 5. Recalcula con el mismo motor que usa el cierre normal, ahora con los datos correctos.
+    const resultadoSemana = aplicarSemana({ orden, retos, jugaron, eximirPrimerLugar, exentosInactividad });
+
+    // 6. Aplica: sobreescribe posiciones y el historial de movimientos de esa categoría/jornada.
+    await tx.query("SET CONSTRAINTS parejas_posicion_unica DEFERRED");
+    await tx.query(`DELETE FROM movimientos WHERE jornada_id = $1 AND categoria_antes = $2`, [jornadaId, categoriaId]);
+
+    const cambios: CambioPosicionCorreccion[] = [];
+    let i = 0;
+    for (const parejaId of resultadoSemana.orden) {
+      i++;
+      if (i > MAX_LOOP) throw new Error('Demasiadas parejas al recalcular');
+      const posDespues = i;
+      const posAntes = posAntesPorPareja.get(parejaId) ?? posDespues;
+      const motivo = resultadoSemana.motivos.get(parejaId) ?? 'sin_cambio';
+
+      await tx.query(`UPDATE parejas SET posicion = $2 WHERE id = $1`, [parejaId, posDespues]);
+      await tx.query(
+        `INSERT INTO movimientos (jornada_id, pareja_id, categoria_antes, pos_antes, categoria_despues, pos_despues, motivo)
+         VALUES ($1, $2, $3, $4, $3, $5, $6)`,
+        [jornadaId, parejaId, categoriaId, posAntes, posDespues, motivo],
+      );
+      cambios.push({ parejaId, posAntes, posDespues, motivo });
+    }
+
+    await tx.audit({
+      accion: 'corregir_resultado_jornada_cerrada',
+      entidad: 'partido',
+      entidadId: partidoId,
+      antes: { estado: 'no_jugado' },
+      despues: { estado: 'jugado', sets, ganadoraId, categoriaRecalculada: categoriaId, cambios },
+    });
+
+    return { cambios };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Cierre de jornada
 // ---------------------------------------------------------------------------
 

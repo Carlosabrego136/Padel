@@ -26,7 +26,16 @@ interface RetoOmitido {
   motivo: string;
 }
 
-type ModalType = 'resultado' | 'corregir' | 'resolver' | 'corregir-resolver' | 'deshacer-resolver' | 'programar' | 'cancelar' | null;
+type ModalType =
+  | 'resultado'
+  | 'corregir'
+  | 'resolver'
+  | 'corregir-resolver'
+  | 'deshacer-resolver'
+  | 'resultado-post-cierre'
+  | 'programar'
+  | 'cancelar'
+  | null;
 
 export default function PartidosClient({ jornadas, categorias }: Props) {
   const [jornadaId, setJornadaId] = useState<number | null>(() => {
@@ -196,6 +205,16 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
       return;
     }
     submitAction(`/api/admin/partidos/${selectedPartido.id}/resultado`, 'PUT', { sets: validSets });
+  };
+
+  const handleResultadoPostCierre = () => {
+    if (!selectedPartido) return;
+    const validSets = sets.filter((s) => s.a > 0 || s.b > 0);
+    if (validSets.length < 2) {
+      setError('Captura al menos 2 sets');
+      return;
+    }
+    submitAction(`/api/admin/partidos/${selectedPartido.id}/resultado`, 'PATCH', { sets: validSets });
   };
 
   const handleResolver = () => {
@@ -442,6 +461,13 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
                                 title="Regresa el partido a pendiente (programado), por si en realidad sí se va a jugar. Disponible solo hasta que se cierre la jornada."
                               />
                             )}
+                            {p.estado === 'no_jugado' && p.tipo === 'reto' && jornadaSeleccionada?.estado === 'cerrada' && (
+                              <Btn
+                                label="Capturar (jornada cerrada)"
+                                onClick={() => openModal('resultado-post-cierre', p)}
+                                title="Úsalo solo cuando este partido sí se jugó pero la jornada se cerró antes de capturarlo (por ejemplo, por el cierre automático). Recalcula las posiciones de toda la categoría con el resultado correcto."
+                              />
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -612,6 +638,58 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
                   </select>
                 </div>
                 <ModalActions onConfirm={handleCorregirResolver} onCancel={closeModal} loading={submitting} confirmLabel="Guardar corrección" />
+              </>
+            )}
+
+            {modal === 'resultado-post-cierre' && (
+              <>
+                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginBottom: 12 }}>
+                  Este partido sí se jugó, pero la jornada se cerró antes de capturarlo (quedó como
+                  "no jugado" por error). Captura el marcador real: el sistema va a recalcular las
+                  posiciones de TODA la categoría de esa semana con el resultado correcto, deshaciendo
+                  la bajada injusta que les tocó a ambas parejas por "no jugar". Si hay más partidos de
+                  esta misma categoría en el mismo caso, captúralos todos — el último que captures deja
+                  las posiciones correctas.
+                </p>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8, fontSize: '0.78rem', fontWeight: 700 }}>
+                  <span style={{ width: 50 }} />
+                  <span style={{ width: 60, textAlign: 'center' }}>{selectedPartido.retadora_nombres}</span>
+                  <span style={{ visibility: 'hidden' }}>-</span>
+                  <span style={{ width: 60, textAlign: 'center' }}>{selectedPartido.retada_nombres}</span>
+                </div>
+                {sets.map((s, i) => (
+                  <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+                    <span style={{ fontSize: '0.85rem', width: 50 }}>Set {i + 1}:</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={99}
+                      className="form-input"
+                      style={{ width: 60 }}
+                      value={s.a}
+                      onChange={(e) => {
+                        const v = [...sets];
+                        v[i] = { ...v[i], a: parseInt(e.target.value) || 0 };
+                        setSets(v);
+                      }}
+                    />
+                    <span>-</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={99}
+                      className="form-input"
+                      style={{ width: 60 }}
+                      value={s.b}
+                      onChange={(e) => {
+                        const v = [...sets];
+                        v[i] = { ...v[i], b: parseInt(e.target.value) || 0 };
+                        setSets(v);
+                      }}
+                    />
+                  </div>
+                ))}
+                <ModalActions onConfirm={handleResultadoPostCierre} onCancel={closeModal} loading={submitting} confirmLabel="Capturar y recalcular" />
               </>
             )}
 
