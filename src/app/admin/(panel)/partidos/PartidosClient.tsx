@@ -33,6 +33,7 @@ type ModalType =
   | 'corregir-resolver'
   | 'deshacer-resolver'
   | 'resultado-post-cierre'
+  | 'exentar-no-jugado'
   | 'programar'
   | 'cancelar'
   | null;
@@ -215,6 +216,11 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
       return;
     }
     submitAction(`/api/admin/partidos/${selectedPartido.id}/resultado`, 'PATCH', { sets: validSets });
+  };
+
+  const handleExentarNoJugado = () => {
+    if (!selectedPartido) return;
+    submitAction(`/api/admin/partidos/${selectedPartido.id}/exentar`, 'POST', {});
   };
 
   const handleResolver = () => {
@@ -468,6 +474,13 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
                                 title="Úsalo solo cuando este partido sí se jugó pero la jornada se cerró antes de capturarlo (por ejemplo, por el cierre automático). Recalcula las posiciones de toda la categoría con el resultado correcto."
                               />
                             )}
+                            {p.estado === 'no_jugado' && p.tipo === 'reto' && jornadaSeleccionada?.estado === 'cerrada' && (
+                              <Btn
+                                label="Eximir (no jugado)"
+                                onClick={() => openModal('exentar-no-jugado', p)}
+                                title="Úsalo solo cuando este partido de verdad NO se jugó (por decisión del club) y no quieres que ninguna de las dos parejas baje por inactividad. Deja el partido cancelado y recalcula la categoría sin penalizarlas."
+                              />
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -690,6 +703,18 @@ export default function PartidosClient({ jornadas, categorias }: Props) {
                   </div>
                 ))}
                 <ModalActions onConfirm={handleResultadoPostCierre} onCancel={closeModal} loading={submitting} confirmLabel="Capturar y recalcular" />
+              </>
+            )}
+
+            {modal === 'exentar-no-jugado' && (
+              <>
+                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginBottom: 12 }}>
+                  Este partido de verdad NO se jugó (por decisión del club), pero la jornada se cerró
+                  antes y penalizó a ambas parejas por "no jugar", como si fuera inactividad normal.
+                  Al confirmar, el partido queda cancelado (no cuenta para nada) y se recalcula TODA
+                  la categoría de esa semana sin bajar a ninguna de las dos parejas.
+                </p>
+                <ModalActions onConfirm={handleExentarNoJugado} onCancel={closeModal} loading={submitting} confirmLabel="Eximir y recalcular" />
               </>
             )}
 
